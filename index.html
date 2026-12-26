@@ -1,0 +1,407 @@
+<!DOCTYPE html>
+
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Animated ASCII Portrait</title>
+  <style>
+* { margin: 0; padding: 0; box-sizing: border-box; }
+
+html, body {
+  height: 100%;
+  overflow: hidden;
+  background: #050506;
+  touch-action: none;
+  user-select: none;
+}
+body[data-theme="paper"] { background: #f2f2f2; }
+
+#portrait { position: fixed; inset: 0; display: block; cursor: crosshair; }
+
+#welcome {
+  position: fixed;
+  inset: 0;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 14px;
+  text-align: center;
+  font: 15px/1.6 ui-monospace, Menlo, monospace;
+  color: #e9e9e9;
+}
+#welcome[hidden], #toast[hidden] { display: none; }
+#welcome h1 { font-size: 28px; letter-spacing: 0.08em; }
+#welcome .small { color: #888; font-size: 13px; }
+.button {
+  margin-top: 8px;
+  padding: 10px 22px;
+  border: 1px solid #e9e9e9;
+  border-radius: 999px;
+  cursor: pointer;
+  transition: background 0.2s, color 0.2s;
+}
+.button:hover { background: #e9e9e9; color: #000; }
+
+#toast {
+  position: fixed;
+  left: 50%;
+  bottom: 24px;
+  transform: translateX(-50%);
+  max-width: min(640px, 92vw);
+  padding: 12px 18px;
+  border-radius: 10px;
+  background: rgba(20, 20, 20, 0.88);
+  color: #eee;
+  font: 13px/1.5 ui-monospace, Menlo, monospace;
+}
+#toast pre { margin-top: 8px; padding: 8px; background: #000; border-radius: 6px; white-space: pre-wrap; user-select: text; }
+</style>
+</head>
+<body>
+  <canvas id="portrait" aria-label="An animated portrait drawn with ASCII characters"></canvas>
+
+  <!-- Shown only when no photo is embedded yet -->
+  <div id="welcome" hidden>
+    <h1>Animated ASCII Portrait</h1>
+    <p>Turn any photo into a living, breathing portrait made of characters.<br />
+       Your photo stays on your computer: nothing is uploaded.</p>
+    <label class="button">Choose a photo<input id="picker" type="file" accept="image/*" hidden /></label>
+    <p class="small">or drop one anywhere on this page</p>
+  </div>
+
+  <div id="toast" hidden></div>
+
+  <script>
+// Settings for your portrait. All positions are fractions of the photo:
+// x: 0 = left edge, 1 = right edge   y: 0 = top, 1 = bottom.
+//
+// Easiest way to fill these in: open index.html, choose your photo, press C and click
+// your eyes and chin. The page prints the numbers for you to paste here.
+// Press D any time to see these shapes drawn over your photo.
+//
+// Your photo itself is NOT stored here. `node tools/embed-photo.js my-photo.jpg`
+// writes it to my-portrait.js, which .gitignore keeps out of the repo.
+window.PORTRAIT_SETTINGS = {
+  // Eye centres and sizes, used for blinking and eyes that follow the cursor.
+  eyes: [
+    { x: 0.40, y: 0.36, w: 0.07, h: 0.04 },
+    { x: 0.56, y: 0.36, w: 0.07, h: 0.04 }
+  ],
+  // Rough face oval (centre and half-size). Dark areas outside it are treated as hair.
+  face: { x: 0.48, y: 0.45, w: 0.16, h: 0.28 },
+  // Which way the wind blows the hair: x 1 = to the right, -1 = to the left; y -0.2 = slightly up.
+  wind: { x: 1, y: -0.2 },
+  // Optional: dark clothing areas (polygons) so they breathe instead of blowing like hair.
+  // Example: [[[0.05, 0.88], [0.20, 0.87], [0.25, 1.0], [0.05, 1.0]]]
+  body: [],
+  // Optional: if a hand is visible, its outline (polygon)...
+  hand: [],
+  // ...and each finger as a line from knuckle to fingertip, e.g. [[0.23, 0.55], [0.26, 0.49], [0.29, 0.46]]
+  fingers: []
+};
+
+window.PORTRAIT_SRC = "";   // filled in by my-portrait.js (your photo stays on your computer)
+</script>
+  <script>
+// Optional: to open straight to your photo, paste it here:
+// window.PORTRAIT_SRC = "data:image/jpeg;base64,....";
+</script>
+  <script>
+/*
+ * Animated ASCII Portrait
+ * ---------------------
+ * Turns a photo into ASCII characters on a <canvas> and brings it to life in a
+ * cinematic full-window scene: a camera pull-back reveal, breathing, swaying hair,
+ * blinking eyes that follow your cursor, a drifting ASCII backdrop with a beam
+ * of light, film grain, a soft spotlight under the cursor, and click ripples.
+ *
+ * Plain JavaScript, no libraries, no build step. MIT licensed.
+ */
+(() => {
+  "use strict";
+
+  // ---------- Settings you can tweak ----------
+  // Light → dense. Plain keyboard characters, sorted by how much "ink" they use.
+  const RAMP = "  .:-~=+*?!7%8@0";   // a space means "leave this spot black"
+  const BG_RAMP = " .,:;~-";           // characters for the drifting backdrop
+  const SCRAMBLE = "!<>-_\\/[]{}=+*^?#%@$&01";
+  const FONT = "'Courier New', ui-monospace, Menlo, monospace";
+  const CHAR_ASPECT = 0.6;             // monospace glyph width ÷ height
+  const CHAR_SIZE = 9.5;               // character height in px: smaller = more detail
+  const REVEAL_SECONDS = 3.4;
+  const PHOTO_BEHIND = 0.4;            // 0 = characters only, higher = clearer photo
+  const under = document.createElement("canvas");
+  const reduceMotion = matchMedia("(prefers-reduced-motion: reduce)").matches;
+
+  const canvas = document.getElementById("portrait");
+  const ctx = canvas.getContext("2d");
+
+  let settings = window.PORTRAIT_SETTINGS || {};
+  let theme = "dark"; // "dark" | "paper"
+  try { theme = localStorage.getItem("ascii-theme") || "dark"; } catch (e) {}
+  let image = null;
+  let cells = [];        // every visible character of the portrait
+  let grid = [];         // grid[row][col] -> cell or null
+  let eyes = [];
+  let cols = 0, rows = 0, cellW = 0, cellH = 0, offsetX = 0, offsetY = 0;
+  let stage = { x: 0, y: 0, w: 0, h: 0 };   // the scene area (the whole window)
+  let bg = { cols: 0, rows: 0, w: 0, h: 0, skip: null };
+  let mouseRadius = 180;
+  let grain = null;
+  let startTime = performance.now();
+  let debug = false;
+
+  // Mouse: raw position, a smoothed position that glides after it, and a 0..1
+  // "presence" that fades in and out so the effect never pops.
+  const mouse = { x: 0, y: 0, sx: 0, sy: 0, active: false, presence: 0 };
+  const gaze = { x: 0, y: 0 };
+  const ripples = [];
+  const dust = Array.from({ length: 90 }, () => ({
+    x: Math.random(), y: Math.random(), s: 0.2 + Math.random() * 0.8, p: Math.random() * 6.28,
+  }));
+
+  // ---------- Helpers ----------
+  const clamp = (v, lo, hi) => Math.max(lo, Math.min(hi, v));
+  const smooth = (a, b, x) => { const t = clamp((x - a) / (b - a), 0, 1); return t * t * (3 - 2 * t); };
+  const easeOut = (x) => 1 - Math.pow(1 - clamp(x, 0, 1), 3);
+  const hash = (a, b, c = 0) => {
+    const s = Math.sin(a * 127.1 + b * 311.7 + c * 74.7) * 43758.5453;
+    return s - Math.floor(s);
+  };
+
+  // Is point (x, y) inside the polygon [[x, y], ...]?
+  const pointInPoly = (x, y, poly) => {
+    let inside = false;
+    for (let i = 0, j = poly.length - 1; i < poly.length; j = i++) {
+      const [xi, yi] = poly[i], [xj, yj] = poly[j];
+      if ((yi > y) !== (yj > y) && x < ((xj - xi) * (y - yi)) / (yj - yi) + xi) inside = !inside;
+    }
+    return inside;
+  };
+
+  // ---------- Layout: the portrait framed inside the window ----------
+  function build() {
+    const dpr = Math.min(window.devicePixelRatio || 1, 2);
+    const W = window.innerWidth, H = window.innerHeight;
+    canvas.width = W * dpr; canvas.height = H * dpr;
+    canvas.style.width = W + "px"; canvas.style.height = H + "px";
+    ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+    stage = { x: 0, y: 0, w: W, h: H };
+    if (!image) return;
+
+    // The scene fills the whole window: no bars or frame, the backdrop runs edge to edge.
+    stage = { x: 0, y: 0, w: W, h: H };
+
+    // Portrait fills the frame height and runs off the bottom edge, like a film close-up.
+    const imgAspect = image.width / image.height;
+    const portraitH = W >= H ? stage.h * (imgAspect > 1 ? 1.0 : 1.1) : Math.min(stage.h * 0.9, (stage.w * 0.96) / imgAspect);
+    rows = clamp(Math.round(portraitH / clamp(stage.w / 75, 4.8, CHAR_SIZE)), 40, 150);   // chunky but detailed characters
+    cols = Math.round((rows * imgAspect) / CHAR_ASPECT);
+    cellH = portraitH / rows; cellW = cellH * CHAR_ASPECT;
+    offsetX = stage.x + (stage.w - cols * cellW) / 2;
+    offsetY = W >= H ? stage.y + stage.h * 0.04 : stage.y + (stage.h - rows * cellH) / 2;
+    mouseRadius = Math.max(100, stage.h * 0.16);
+
+    // Shrink the photo to one pixel per character and read the pixels.
+    const off = document.createElement("canvas");
+    off.width = cols; off.height = rows;
+    const octx = off.getContext("2d", { willReadFrequently: true });
+    octx.imageSmoothingQuality = "high";
+    octx.drawImage(image, 0, 0, cols, rows);
+    const px = octx.getImageData(0, 0, cols, rows).data;
+    const lumAt = (c, r) => {
+      const j = (clamp(r, 0, rows - 1) * cols + clamp(c, 0, cols - 1)) * 4;
+      return (0.299 * px[j] + 0.587 * px[j + 1] + 0.114 * px[j + 2]) / 255;
+    };
+    const localMean = (c, r) => {
+      let sum = 0, n = 0;
+      for (let y = r - 2; y <= r + 2; y++) for (let x = c - 4; x <= c + 4; x++) { sum += lumAt(x, y); n++; }
+      return sum / n;
+    };
+
+    // Background = transparent pixels, plus near-white pixels connected to the
+    // photo's border (flood fill), so plain white backdrops disappear too.
+    const isBackdrop = (c, r) => {
+      const j = (r * cols + c) * 4;
+      if (px[j + 3] < 200) return true;
+      const sat = Math.max(px[j], px[j + 1], px[j + 2]) - Math.min(px[j], px[j + 1], px[j + 2]);
+      return lumAt(c, r) > 0.8 && sat < 30;
+    };
+    let white = 0, total = 0;
+    for (let c = 0; c < cols; c++) { total++; white += isBackdrop(c, 0); }
+    for (let r = 0; r < rows * 0.6; r++) { total += 2; white += isBackdrop(0, r) + isBackdrop(cols - 1, r); }
+    const plain = white / total > 0.6;
+    const windOn = plain || (settings.eyes || []).length > 0;
+    const bgMask = new Uint8Array(cols * rows);
+    const stack = [];
+    for (let c = 0; c < cols; c++) stack.push(c, 0, c, rows - 1);
+    for (let r = 0; r < rows; r++) stack.push(0, r, cols - 1, r);
+    while (stack.length) {
+      const r = stack.pop(), c = stack.pop();
+      if (!plain || c < 0 || r < 0 || c >= cols || r >= rows || bgMask[r * cols + c] || !isBackdrop(c, r)) continue;
+      bgMask[r * cols + c] = 1;
+      stack.push(c + 1, r, c - 1, r, c, r + 1, c, r - 1);
+    }
+    const bgAt = (c, r) => c < 0 || r < 0 || c >= cols || r >= rows ? r < rows : bgMask[r * cols + c];
+
+    const hand = settings.hand && settings.hand.length > 2 ? settings.hand : null;
+    const fingers = (settings.fingers || []).map((line) => line.map(([x, y]) => [x * cols, y * rows]));
+    // Distance from cell (c, r) to a finger line, plus position along it (0..1).
+    const distToLine = (c, r, pts) => {
+      let best = 1e9, bestU = 0, total = 0, run = 0;
+      for (let i = 1; i < pts.length; i++) total += Math.hypot(pts[i][0] - pts[i - 1][0], pts[i][1] - pts[i - 1][1]);
+      for (let i = 1; i < pts.length; i++) {
+        const [ax, ay] = pts[i - 1], [bx, by] = pts[i];
+        const dx = bx - ax, dy = by - ay, len2 = dx * dx + dy * dy, len = Math.sqrt(len2);
+        const k = clamp(((c - ax) * dx + (r - ay) * dy) / len2, 0, 1);
+        const d = Math.hypot((ax + dx * k - c) * CHAR_ASPECT, ay + dy * k - r);
+        if (d < best) { best = d; bestU = (run + k * len) / total; }
+        run += len;
+      }
+      return [best, bestU];
+    };
+
+    const face = settings.face || { x: 0.5, y: 0.35, w: 0.22, h: 0.28 };
+    const fcx = face.x * cols, fcy = face.y * rows;
+    cells = []; grid = Array.from({ length: rows }, () => new Array(cols).fill(null));
+
+    for (let r = 0; r < rows; r++) {
+      for (let c = 0; c < cols; c++) {
+        const i = (r * cols + c) * 4;
+        // Skip the background, and trim one cell off its edge to remove halos.
+        if (bgAt(c, r) || bgAt(c - 1, r) || bgAt(c + 1, r) || bgAt(c, r - 1) || bgAt(c, r + 1)) continue;
+        const R = px[i], G = px[i + 1], B = px[i + 2];
+        // Brightness, with local contrast boosted so hair strands and features pop.
+        const base = lumAt(c, r);
+        const detail = base - localMean(c, r);
+        const inHand = hand && pointInPoly(c / cols, r / rows, hand);
+        const lum = clamp(base + detail * 1.6, 0, 1);
+
+        const cell = { c, r, R, G, B, lum };
+        // Face oval distance (1 = on the edge). Hair = darker cells outside the face.
+        const fd = Math.hypot((c - fcx) / (face.w * cols), (r - fcy) / (face.h * rows));
+        const onBody = (settings.body || []).some((poly) => pointInPoly(c / cols, r / rows, poly));
+        cell.hair = windOn && fd > 1 && lum < 0.33 && !onBody ? clamp((fd - 1) * 1.4, 0, 1) * smooth(fcy - face.h * rows, rows * 0.7, r) : 0;
+        cell.body = r / rows;   // 0 at the top → 1 at the bottom (used for breathing)
+        // Reveal from the face outwards, with a little randomness.
+        cell.delay = 0.4 + clamp(fd / 3.2, 0, 1) * (REVEAL_SECONDS - 1.2) + hash(c, r) * 0.6;
+        cell.seed = hash(r, c, 7);
+        if (inHand && fingers.length) {
+          // Find the nearest finger line (distance in character heights) and how far along it we are.
+          let d1 = 1e9, d2 = 1e9, best = -1, along = 0;
+          fingers.forEach((line, fi) => {
+            const [d, u] = distToLine(c, r, line);
+            if (d < d1) { d2 = d1; d1 = d; best = fi; along = u; } else if (d < d2) d2 = d;
+          });
+          if (d1 < 2.2) {
+            cell.finger = best;                 // which finger (0 = index)
+            cell.along = along;                 // 0 at the knuckle → 1 at the tip
+            cell.crease = d2 - d1 < 0.6;        // halfway between two fingers = the gap
+            cell.core = d1 < 0.7;               // the middle of the finger
+          }
+        }
+        if (cell.hair) {
+          // Split hair into thin strands that follow the hair's gentle curve.
+          // Every strand gets its own speed, swing and timing so they move independently.
+          const strand = Math.floor((c + Math.sin(r * 0.08) * 2.5) / 1.5);
+          cell.sPhase = hash(strand, 1) * 6.283;
+          cell.sSpeed = 0.6 + hash(strand, 2) * 0.8;
+          // Only some strands catch the wind: about 1 in 4, plus loose strands at the outer
+          // edge on the windward side. The rest stay almost still, like real hair.
+          // (worked out below, once we know which cells are at the edge)
+          cell.strand = strand;
+          cell.windSide = smooth(face.x - 0.05, face.x + 0.3, c / cols);   // 0 = sheltered side
+        }
+        cells.push(cell);
+        grid[r][c] = cell;
+      }
+    }
+
+    // Backdrop grid: bigger, faint characters. Skip spots hidden behind the portrait.
+    bg.h = cellH * 2; bg.w = bg.h * CHAR_ASPECT;
+    bg.cols = Math.ceil(stage.w / bg.w); bg.rows = Math.ceil(stage.h / bg.h);
+    bg.skip = new Uint8Array(bg.cols * bg.rows);
+    for (let r = 0; r < bg.rows; r++) for (let c = 0; c < bg.cols; c++) {
+      const gc = Math.floor((stage.x + (c + 0.5) * bg.w - offsetX) / cellW);
+      const gr = Math.floor((stage.y + (r + 0.5) * bg.h - offsetY) / cellH);
+      if (grid[gr] && grid[gr][gc]) bg.skip[r * bg.cols + c] = 1;
+    }
+
+    // Stretch the tones so the darkest 3% and brightest 3% use the full ramp.
+    const sorted = cells.map((k) => k.lum).sort((a, b) => a - b);
+    const lo = sorted[Math.floor(sorted.length * 0.03)] || 0, hi = sorted[Math.floor(sorted.length * 0.97)] || 1;
+    for (const k of cells) if (!k.hand) k.lum = clamp((k.lum - lo) / (hi - lo || 1), 0, 1);
+
+    // Feather: how many cells each character is from the background (or the photo's edge).
+    // Characters near the edge fade out, so the portrait melts into the backdrop.
+    const FEATHER = Math.max(2, Math.round(Math.min(60, stage.w * 0.07) / cellH));   // ~60px soft edge, whatever the character size
+    const dist = new Float32Array(cols * rows).fill(FEATHER);
+    const queue = [];
+    for (let r = 0; r < rows; r++) for (let c = 0; c < cols; c++) {
+      const i = r * cols + c;
+      if (bgMask[i]) { dist[i] = 0; queue.push(i); }
+      else {
+        const edge = Math.min(c + 1, cols - c, r + 1, rows - r);   // distance to the photo's border
+        if (edge < FEATHER) { dist[i] = edge; queue.push(i); }
+      }
+    }
+    for (let q = 0; q < queue.length; q++) {
+      const i = queue[q], c = i % cols, r = (i / cols) | 0, d = dist[i] + 1;
+      if (d >= FEATHER) continue;
+      for (const j of [c > 0 ? i - 1 : -1, c < cols - 1 ? i + 1 : -1, r > 0 ? i - cols : -1, r < rows - 1 ? i + cols : -1]) {
+        if (j >= 0 && dist[j] > d) { dist[j] = d; queue.push(j); }
+      }
+    }
+    for (const k of cells) {
+      const f = smooth(0, FEATHER, dist[k.r * cols + k.c]);
+      k.fade = f;
+      if (k.hair) {
+        const loose = f < 0.9;
+        const active = hash(k.strand, 4) > 0.75 || (loose && hash(k.strand, 5) > 0.4);
+        k.sAmp = active ? (0.6 + hash(k.strand, 3) * 0.9) * (0.3 + 0.7 * k.windSide) : 0.08;
+      }
+    }
+
+    // sharp copy of the photo, shaped like the portrait, to sit behind the characters
+    const mask = document.createElement("canvas");
+    mask.width = cols; mask.height = rows;
+    const md = mask.getContext("2d").createImageData(cols, rows);
+    for (const k of cells) md.data[(k.r * cols + k.c) * 4 + 3] = 255 * k.fade;
+    mask.getContext("2d").putImageData(md, 0, 0);
+    under.width = cols * 6; under.height = rows * 6;
+    const u = under.getContext("2d");
+    u.drawImage(mask, 0, 0, under.width, under.height);
+    u.globalCompositeOperation = "source-in";
+    u.drawImage(image, 0, 0, under.width, under.height);
+    if (plain) addFlyaways();
+    applyTheme();
+    buildEyes();
+  }
+
+  // Flyaway hairs: thin strands that reach out over the photo's white background.
+  // They are only a pixel or two wide, so we look at the photo in finer detail (4×4 samples
+  // per character), measure how much of each background spot is covered by dark hair, and
+  // work out which way the strand runs so it can be drawn as - / | \ .
+  function addFlyaways() {
+    const SUB = 4, w = cols * SUB, h = rows * SUB;
+    const hi = document.createElement("canvas");
+    hi.width = w; hi.height = h;
+    const hctx = hi.getContext("2d", { willReadFrequently: true });
+    hctx.drawImage(image, 0, 0, w, h);
+    const d = hctx.getImageData(0, 0, w, h).data;
+    const dark = new Uint8Array(w * h);
+    for (let i = 0; i < w * h; i++) {
+      const j = i * 4;
+      if (d[j + 3] < 128) continue;
+      if ((0.299 * d[j] + 0.587 * d[j + 1] + 0.114 * d[j + 2]) / 255 < 0.8) dark[i] = 1;
+    }
+    const face = settings.face || { x: 0.5 };
+    for (let r = 0; r < rows; r++) {
+      for (let c = 0; c < cols; c++) {
+        if (grid[r][c]) continue;   // already a normal character
+        // Skip spots touching the hair's solid edge, otherwise the edge itself would be traced
+        // as an outline. Real flyaways reach further out than that.
+        let touching = false;
+        for (let y = r - 1; y <= r + 1 && !touching; y++) for (let x = c - 1; x <= c + 1; x+
