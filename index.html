@@ -1,27 +1,4 @@
 <!DOCTYPE html>
-<!--
-MIT License
-
-Copyright (c) 2026 Animated ASCII Portrait contributors
-
-Permission is hereby granted, free of charge, to any person obtaining a copy
-of this software and associated documentation files (the "Software"), to deal
-in the Software without restriction, including without limitation the rights
-to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
-copies of the Software, and to permit persons to whom the Software is
-furnished to do so, subject to the following conditions:
-
-The above copyright notice and this permission notice shall be included in all
-copies or substantial portions of the Software.
-
-THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
-IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
-FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
-AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
-LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
-OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
-SOFTWARE.
--->
 <html lang="en">
 <head>
   <meta charset="UTF-8" />
@@ -84,7 +61,6 @@ body[data-theme="paper"] { background: #f2f2f2; }
 <body>
   <canvas id="portrait" aria-label="An animated portrait drawn with ASCII characters"></canvas>
 
-  <!-- Shown only when no photo is embedded yet -->
   <div id="welcome" hidden>
     <h1>Animated ASCII Portrait</h1>
     <p>Turn any photo into a living, breathing portrait made of characters.<br />
@@ -96,64 +72,33 @@ body[data-theme="paper"] { background: #f2f2f2; }
   <div id="toast" hidden></div>
 
   <script>
-// Settings for your portrait. All positions are fractions of the photo:
-// x: 0 = left edge, 1 = right edge   y: 0 = top, 1 = bottom.
-//
-// Easiest way to fill these in: open index.html, choose your photo, press C and click
-// your eyes and chin. The page prints the numbers for you to paste here.
-// Press D any time to see these shapes drawn over your photo.
-//
-// Your photo itself is NOT stored here. `node tools/embed-photo.js my-photo.jpg`
-// writes it to my-portrait.js, which .gitignore keeps out of the repo.
 window.PORTRAIT_SETTINGS = {
-  // Eye centres and sizes, used for blinking and eyes that follow the cursor.
   eyes: [
     { x: 0.40, y: 0.36, w: 0.07, h: 0.04 },
     { x: 0.56, y: 0.36, w: 0.07, h: 0.04 }
   ],
-  // Rough face oval (centre and half-size). Dark areas outside it are treated as hair.
   face: { x: 0.48, y: 0.45, w: 0.16, h: 0.28 },
-  // Which way the wind blows the hair: x 1 = to the right, -1 = to the left; y -0.2 = slightly up.
   wind: { x: 1, y: -0.2 },
-  // Optional: dark clothing areas (polygons) so they breathe instead of blowing like hair.
-  // Example: [[[0.05, 0.88], [0.20, 0.87], [0.25, 1.0], [0.05, 1.0]]]
   body: [],
-  // Optional: if a hand is visible, its outline (polygon)...
   hand: [],
-  // ...and each finger as a line from knuckle to fingertip, e.g. [[0.23, 0.55], [0.26, 0.49], [0.29, 0.46]]
   fingers: []
 };
 
-window.PORTRAIT_SRC = "";   // filled in by my-portrait.js (your photo stays on your computer)
+window.PORTRAIT_SRC = "";
 </script>
+  
   <script>
-// Optional: to open straight to your photo, paste it here:
-// window.PORTRAIT_SRC = "data:image/jpeg;base64,....";
-</script>
-  <script>
-/*
- * Animated ASCII Portrait
- * ---------------------
- * Turns a photo into ASCII characters on a <canvas> and brings it to life in a
- * cinematic full-window scene: a camera pull-back reveal, breathing, swaying hair,
- * blinking eyes that follow your cursor, a drifting ASCII backdrop with a beam
- * of light, film grain, a soft spotlight under the cursor, and click ripples.
- *
- * Plain JavaScript, no libraries, no build step. MIT licensed.
- */
 (() => {
   "use strict";
 
-  // ---------- Settings you can tweak ----------
-  // Light → dense. Plain keyboard characters, sorted by how much "ink" they use.
-  const RAMP = "  .:-~=+*?!7%8@0";   // a space means "leave this spot black"
-  const BG_RAMP = " .,:;~-";           // characters for the drifting backdrop
+  const RAMP = "  .:-~=+*?!7%8@0";
+  const BG_RAMP = " .,:;~-";
   const SCRAMBLE = "!<>-_\\/[]{}=+*^?#%@$&01";
   const FONT = "'Courier New', ui-monospace, Menlo, monospace";
-  const CHAR_ASPECT = 0.6;             // monospace glyph width ÷ height
-  const CHAR_SIZE = 9.5;               // character height in px: smaller = more detail
+  const CHAR_ASPECT = 0.6;
+  const CHAR_SIZE = 9.5;
   const REVEAL_SECONDS = 3.4;
-  const PHOTO_BEHIND = 0.4;            // 0 = characters only, higher = clearer photo
+  const PHOTO_BEHIND = 0.4;
   const under = document.createElement("canvas");
   const reduceMotion = matchMedia("(prefers-reduced-motion: reduce)").matches;
 
@@ -161,22 +106,20 @@ window.PORTRAIT_SRC = "";   // filled in by my-portrait.js (your photo stays on 
   const ctx = canvas.getContext("2d");
 
   let settings = window.PORTRAIT_SETTINGS || {};
-  let theme = "dark"; // "dark" | "paper"
+  let theme = "dark";
   try { theme = localStorage.getItem("ascii-theme") || "dark"; } catch (e) {}
   let image = null;
-  let cells = [];        // every visible character of the portrait
-  let grid = [];         // grid[row][col] -> cell or null
+  let cells = [];
+  let grid = [];
   let eyes = [];
   let cols = 0, rows = 0, cellW = 0, cellH = 0, offsetX = 0, offsetY = 0;
-  let stage = { x: 0, y: 0, w: 0, h: 0 };   // the scene area (the whole window)
+  let stage = { x: 0, y: 0, w: 0, h: 0 };
   let bg = { cols: 0, rows: 0, w: 0, h: 0, skip: null };
   let mouseRadius = 180;
   let grain = null;
   let startTime = performance.now();
   let debug = false;
 
-  // Mouse: raw position, a smoothed position that glides after it, and a 0..1
-  // "presence" that fades in and out so the effect never pops.
   const mouse = { x: 0, y: 0, sx: 0, sy: 0, active: false, presence: 0 };
   const gaze = { x: 0, y: 0 };
   const ripples = [];
@@ -184,7 +127,6 @@ window.PORTRAIT_SRC = "";   // filled in by my-portrait.js (your photo stays on 
     x: Math.random(), y: Math.random(), s: 0.2 + Math.random() * 0.8, p: Math.random() * 6.28,
   }));
 
-  // ---------- Helpers ----------
   const clamp = (v, lo, hi) => Math.max(lo, Math.min(hi, v));
   const smooth = (a, b, x) => { const t = clamp((x - a) / (b - a), 0, 1); return t * t * (3 - 2 * t); };
   const easeOut = (x) => 1 - Math.pow(1 - clamp(x, 0, 1), 3);
@@ -193,7 +135,6 @@ window.PORTRAIT_SRC = "";   // filled in by my-portrait.js (your photo stays on 
     return s - Math.floor(s);
   };
 
-  // Is point (x, y) inside the polygon [[x, y], ...]?
   const pointInPoly = (x, y, poly) => {
     let inside = false;
     for (let i = 0, j = poly.length - 1; i < poly.length; j = i++) {
@@ -203,7 +144,6 @@ window.PORTRAIT_SRC = "";   // filled in by my-portrait.js (your photo stays on 
     return inside;
   };
 
-  // ---------- Layout: the portrait framed inside the window ----------
   function build() {
     const dpr = Math.min(window.devicePixelRatio || 1, 2);
     const W = window.innerWidth, H = window.innerHeight;
@@ -213,20 +153,17 @@ window.PORTRAIT_SRC = "";   // filled in by my-portrait.js (your photo stays on 
     stage = { x: 0, y: 0, w: W, h: H };
     if (!image) return;
 
-    // The scene fills the whole window: no bars or frame, the backdrop runs edge to edge.
     stage = { x: 0, y: 0, w: W, h: H };
 
-    // Portrait fills the frame height and runs off the bottom edge, like a film close-up.
     const imgAspect = image.width / image.height;
     const portraitH = W >= H ? stage.h * (imgAspect > 1 ? 1.0 : 1.1) : Math.min(stage.h * 0.9, (stage.w * 0.96) / imgAspect);
-    rows = clamp(Math.round(portraitH / clamp(stage.w / 75, 4.8, CHAR_SIZE)), 40, 150);   // chunky but detailed characters
+    rows = clamp(Math.round(portraitH / clamp(stage.w / 75, 4.8, CHAR_SIZE)), 40, 150);
     cols = Math.round((rows * imgAspect) / CHAR_ASPECT);
     cellH = portraitH / rows; cellW = cellH * CHAR_ASPECT;
     offsetX = stage.x + (stage.w - cols * cellW) / 2;
     offsetY = W >= H ? stage.y + stage.h * 0.04 : stage.y + (stage.h - rows * cellH) / 2;
     mouseRadius = Math.max(100, stage.h * 0.16);
 
-    // Shrink the photo to one pixel per character and read the pixels.
     const off = document.createElement("canvas");
     off.width = cols; off.height = rows;
     const octx = off.getContext("2d", { willReadFrequently: true });
@@ -243,8 +180,6 @@ window.PORTRAIT_SRC = "";   // filled in by my-portrait.js (your photo stays on 
       return sum / n;
     };
 
-    // Background = transparent pixels, plus near-white pixels connected to the
-    // photo's border (flood fill), so plain white backdrops disappear too.
     const isBackdrop = (c, r) => {
       const j = (r * cols + c) * 4;
       if (px[j + 3] < 200) return true;
@@ -270,7 +205,6 @@ window.PORTRAIT_SRC = "";   // filled in by my-portrait.js (your photo stays on 
 
     const hand = settings.hand && settings.hand.length > 2 ? settings.hand : null;
     const fingers = (settings.fingers || []).map((line) => line.map(([x, y]) => [x * cols, y * rows]));
-    // Distance from cell (c, r) to a finger line, plus position along it (0..1).
     const distToLine = (c, r, pts) => {
       let best = 1e9, bestU = 0, total = 0, run = 0;
       for (let i = 1; i < pts.length; i++) total += Math.hypot(pts[i][0] - pts[i - 1][0], pts[i][1] - pts[i - 1][1]);
@@ -292,56 +226,45 @@ window.PORTRAIT_SRC = "";   // filled in by my-portrait.js (your photo stays on 
     for (let r = 0; r < rows; r++) {
       for (let c = 0; c < cols; c++) {
         const i = (r * cols + c) * 4;
-        // Skip the background, and trim one cell off its edge to remove halos.
         if (bgAt(c, r) || bgAt(c - 1, r) || bgAt(c + 1, r) || bgAt(c, r - 1) || bgAt(c, r + 1)) continue;
         const R = px[i], G = px[i + 1], B = px[i + 2];
-        // Brightness, with local contrast boosted so hair strands and features pop.
         const base = lumAt(c, r);
         const detail = base - localMean(c, r);
         const inHand = hand && pointInPoly(c / cols, r / rows, hand);
         const lum = clamp(base + detail * 1.6, 0, 1);
 
         const cell = { c, r, R, G, B, lum };
-        // Face oval distance (1 = on the edge). Hair = darker cells outside the face.
         const fd = Math.hypot((c - fcx) / (face.w * cols), (r - fcy) / (face.h * rows));
         const onBody = (settings.body || []).some((poly) => pointInPoly(c / cols, r / rows, poly));
         cell.hair = windOn && fd > 1 && lum < 0.33 && !onBody ? clamp((fd - 1) * 1.4, 0, 1) * smooth(fcy - face.h * rows, rows * 0.7, r) : 0;
-        cell.body = r / rows;   // 0 at the top → 1 at the bottom (used for breathing)
-        // Reveal from the face outwards, with a little randomness.
+        cell.body = r / rows;
         cell.delay = 0.4 + clamp(fd / 3.2, 0, 1) * (REVEAL_SECONDS - 1.2) + hash(c, r) * 0.6;
         cell.seed = hash(r, c, 7);
         if (inHand && fingers.length) {
-          // Find the nearest finger line (distance in character heights) and how far along it we are.
           let d1 = 1e9, d2 = 1e9, best = -1, along = 0;
           fingers.forEach((line, fi) => {
             const [d, u] = distToLine(c, r, line);
             if (d < d1) { d2 = d1; d1 = d; best = fi; along = u; } else if (d < d2) d2 = d;
           });
           if (d1 < 2.2) {
-            cell.finger = best;                 // which finger (0 = index)
-            cell.along = along;                 // 0 at the knuckle → 1 at the tip
-            cell.crease = d2 - d1 < 0.6;        // halfway between two fingers = the gap
-            cell.core = d1 < 0.7;               // the middle of the finger
+            cell.finger = best;
+            cell.along = along;
+            cell.crease = d2 - d1 < 0.6;
+            cell.core = d1 < 0.7;
           }
         }
         if (cell.hair) {
-          // Split hair into thin strands that follow the hair's gentle curve.
-          // Every strand gets its own speed, swing and timing so they move independently.
           const strand = Math.floor((c + Math.sin(r * 0.08) * 2.5) / 1.5);
           cell.sPhase = hash(strand, 1) * 6.283;
           cell.sSpeed = 0.6 + hash(strand, 2) * 0.8;
-          // Only some strands catch the wind: about 1 in 4, plus loose strands at the outer
-          // edge on the windward side. The rest stay almost still, like real hair.
-          // (worked out below, once we know which cells are at the edge)
           cell.strand = strand;
-          cell.windSide = smooth(face.x - 0.05, face.x + 0.3, c / cols);   // 0 = sheltered side
+          cell.windSide = smooth(face.x - 0.05, face.x + 0.3, c / cols);
         }
         cells.push(cell);
         grid[r][c] = cell;
       }
     }
 
-    // Backdrop grid: bigger, faint characters. Skip spots hidden behind the portrait.
     bg.h = cellH * 2; bg.w = bg.h * CHAR_ASPECT;
     bg.cols = Math.ceil(stage.w / bg.w); bg.rows = Math.ceil(stage.h / bg.h);
     bg.skip = new Uint8Array(bg.cols * bg.rows);
@@ -351,21 +274,18 @@ window.PORTRAIT_SRC = "";   // filled in by my-portrait.js (your photo stays on 
       if (grid[gr] && grid[gr][gc]) bg.skip[r * bg.cols + c] = 1;
     }
 
-    // Stretch the tones so the darkest 3% and brightest 3% use the full ramp.
     const sorted = cells.map((k) => k.lum).sort((a, b) => a - b);
     const lo = sorted[Math.floor(sorted.length * 0.03)] || 0, hi = sorted[Math.floor(sorted.length * 0.97)] || 1;
     for (const k of cells) if (!k.hand) k.lum = clamp((k.lum - lo) / (hi - lo || 1), 0, 1);
 
-    // Feather: how many cells each character is from the background (or the photo's edge).
-    // Characters near the edge fade out, so the portrait melts into the backdrop.
-    const FEATHER = Math.max(2, Math.round(Math.min(60, stage.w * 0.07) / cellH));   // ~60px soft edge, whatever the character size
+    const FEATHER = Math.max(2, Math.round(Math.min(60, stage.w * 0.07) / cellH));
     const dist = new Float32Array(cols * rows).fill(FEATHER);
     const queue = [];
     for (let r = 0; r < rows; r++) for (let c = 0; c < cols; c++) {
       const i = r * cols + c;
       if (bgMask[i]) { dist[i] = 0; queue.push(i); }
       else {
-        const edge = Math.min(c + 1, cols - c, r + 1, rows - r);   // distance to the photo's border
+        const edge = Math.min(c + 1, cols - c, r + 1, rows - r);
         if (edge < FEATHER) { dist[i] = edge; queue.push(i); }
       }
     }
@@ -386,7 +306,6 @@ window.PORTRAIT_SRC = "";   // filled in by my-portrait.js (your photo stays on 
       }
     }
 
-    // sharp copy of the photo, shaped like the portrait, to sit behind the characters
     const mask = document.createElement("canvas");
     mask.width = cols; mask.height = rows;
     const md = mask.getContext("2d").createImageData(cols, rows);
@@ -402,10 +321,6 @@ window.PORTRAIT_SRC = "";   // filled in by my-portrait.js (your photo stays on 
     buildEyes();
   }
 
-  // Flyaway hairs: thin strands that reach out over the photo's white background.
-  // They are only a pixel or two wide, so we look at the photo in finer detail (4×4 samples
-  // per character), measure how much of each background spot is covered by dark hair, and
-  // work out which way the strand runs so it can be drawn as - / | \ .
   function addFlyaways() {
     const SUB = 4, w = cols * SUB, h = rows * SUB;
     const hi = document.createElement("canvas");
@@ -422,43 +337,38 @@ window.PORTRAIT_SRC = "";   // filled in by my-portrait.js (your photo stays on 
     const face = settings.face || { x: 0.5 };
     for (let r = 0; r < rows; r++) {
       for (let c = 0; c < cols; c++) {
-        if (grid[r][c]) continue;   // already a normal character
-        // Skip spots touching the hair's solid edge, otherwise the edge itself would be traced
-        // as an outline. Real flyaways reach further out than that.
+        if (grid[r][c]) continue;
         let touching = false;
         for (let y = r - 1; y <= r + 1 && !touching; y++) for (let x = c - 1; x <= c + 1; x++) if (grid[y]?.[x]) { touching = true; break; }
         if (touching) continue;
-        // How much of this spot is hair, and the average hair colour.
         let n = 0, R = 0, G = 0, B = 0;
         for (let y = r * SUB; y < (r + 1) * SUB; y++) for (let x = c * SUB; x < (c + 1) * SUB; x++) {
           const i = y * w + x;
           if (dark[i]) { n++; R += d[i * 4]; G += d[i * 4 + 1]; B += d[i * 4 + 2]; }
         }
         const cover = n / (SUB * SUB);
-        if (cover < 0.06 || cover > 0.55) continue;   // thin strands only, not solid hair
-        // Direction of the strand: spread of dark samples in a 3×3-character window.
+        if (cover < 0.06 || cover > 0.55) continue;
         let m = 0, sx = 0, sy = 0, sxx = 0, syy = 0, sxy = 0;
         for (let y = (r - 1) * SUB; y < (r + 2) * SUB; y++) for (let x = (c - 1) * SUB; x < (c + 2) * SUB; x++) {
           if (x < 0 || y < 0 || x >= w || y >= h || !dark[y * w + x]) continue;
-          const X = x * CHAR_ASPECT, Y = y;   // undo the narrow character shape
+          const X = x * CHAR_ASPECT, Y = y;
           m++; sx += X; sy += Y; sxx += X * X; syy += Y * Y; sxy += X * Y;
         }
         const mx = sx / m, my = sy / m;
         const cxx = sxx / m - mx * mx, cyy = syy / m - my * my, cxy = sxy / m - mx * my;
-        const angle = 0.5 * Math.atan2(2 * cxy, cxx - cyy);           // strand direction
+        const angle = 0.5 * Math.atan2(2 * cxy, cxx - cyy);
         const spread = Math.sqrt((cxx - cyy) ** 2 + 4 * cxy * cxy) / (cxx + cyy + 1e-6);
         let ch = "~";
         if (spread > 0.35) {
-          const a = ((angle % Math.PI) + Math.PI) % Math.PI;          // 0..π, y points down
+          const a = ((angle % Math.PI) + Math.PI) % Math.PI;
           ch = a < Math.PI / 8 || a > (7 * Math.PI) / 8 ? "-" : a < (3 * Math.PI) / 8 ? "\\" : a < (5 * Math.PI) / 8 ? "|" : "/";
         }
         const strand = Math.floor((c + Math.sin(r * 0.08) * 2.5) / 1.5);
         cells.push({
           c, r, R: R / n, G: G / n, B: B / n, lum: 0.3, wisp: ch,
-          fade: clamp(cover * 2.2, 0.25, 0.85),          // thin strands are faint
+          fade: clamp(cover * 2.2, 0.25, 0.85),
           hair: 1, strand, body: r / rows,
           sPhase: hash(strand, 1) * 6.283, sSpeed: 0.6 + hash(strand, 2) * 0.8,
-          // Flyaways always catch the wind, more on the windward side.
           sAmp: (0.7 + hash(strand, 3) * 0.8) * (0.4 + 0.6 * smooth(face.x - 0.05, face.x + 0.3, c / cols)),
           delay: 0.4 + (REVEAL_SECONDS - 1.2) + hash(c, r) * 0.6, seed: hash(r, c, 7),
         });
@@ -466,19 +376,15 @@ window.PORTRAIT_SRC = "";   // filled in by my-portrait.js (your photo stays on 
     }
   }
 
-  // Character + colour for every cell depend on the theme.
   function applyTheme() {
     document.body.dataset.theme = theme;
     for (const cell of cells) {
       const { lum, R, G, B } = cell;
-      // High contrast: shadows thin out, skin and highlights become bright solid glyphs.
       const n = clamp(((theme === "dark" ? lum : 1 - lum) - 0.04) / 0.92, 0, 1);
-      // Dark hair still gets light strokes; edge characters get lighter so the outline dissolves.
       const ink = (0.2 + 0.8 * Math.pow(n, 0.85)) * (0.45 + 0.55 * cell.fade);
       cell.ink = ink;
       cell.ch = cell.wisp || RAMP[clamp(Math.round(ink * (RAMP.length - 1)), 0, RAMP.length - 1)];
 
-      // Colour: the photo's own colour, a little more saturated, at the brightness of the tone.
       const grey = (R + G + B) / 3, sat = 1.35;
       let r = grey + (R - grey) * sat, g = grey + (G - grey) * sat, b = grey + (B - grey) * sat;
       const m = Math.max(r, g, b, 1);
@@ -486,7 +392,6 @@ window.PORTRAIT_SRC = "";   // filled in by my-portrait.js (your photo stays on 
       r = clamp((r / m) * value, 0, 255) | 0; g = clamp((g / m) * value, 0, 255) | 0; b = clamp((b / m) * value, 0, 255) | 0;
       cell.color = `rgb(${r},${g},${b})`;
     }
-    // Film grain texture, made once.
     grain = document.createElement("canvas");
     grain.width = grain.height = 160;
     const g = grain.getContext("2d");
@@ -499,7 +404,6 @@ window.PORTRAIT_SRC = "";   // filled in by my-portrait.js (your photo stays on 
     grain = ctx.createPattern(grain, "repeat");
   }
 
-  // Collect the cells inside each eye so we can blink and move the pupils.
   function buildEyes() {
     eyes = (settings.eyes || []).map((e) => {
       const cx = e.x * cols, cy = e.y * rows, rx = (e.w * cols) / 2, ry = Math.max((e.h * rows) / 2, 1.5);
@@ -512,14 +416,12 @@ window.PORTRAIT_SRC = "";   // filled in by my-portrait.js (your photo stays on 
           if (u * u + v * v <= 1) { cell.eye = { u, v }; list.push(cell); }
         }
       }
-      // Eyelid colour = skin just above the eye.
       const lid = grid[Math.round(cy - ry - 1.5)]?.[Math.round(cx)] || list[0];
       for (const cell of list) cell.eye.lid = lid;
       return { cells: list, cx, cy, rx, ry };
     });
   }
 
-  // 0 = open, 1 = closed. Blinks every few seconds, sometimes twice.
   function blinkAmount(t) {
     const period = 4.2;
     const n = Math.floor(t / period);
@@ -528,12 +430,14 @@ window.PORTRAIT_SRC = "";   // filled in by my-portrait.js (your photo stays on 
     return Math.max(one(local), hash(n, 9) > 0.7 ? one(local - 0.3) : 0);
   }
 
-  // ---------- Draw one frame ----------
+  let lastDraw = 0;
   function frame(now) {
     requestAnimationFrame(frame);
+    if (now - lastDraw < 30) return;
+    lastDraw = now;
     const W = window.innerWidth, H = window.innerHeight;
     const t = (now - startTime) / 1000;
-    const motion = calib && !calib.done ? 0 : reduceMotion ? 0.2 : 1;   // hold still during set-up
+    const motion = calib && !calib.done ? 0 : reduceMotion ? 0.2 : 1;
     const dark = theme === "dark";
     const S = stage;
 
@@ -545,15 +449,12 @@ window.PORTRAIT_SRC = "";   // filled in by my-portrait.js (your photo stays on 
     ctx.fillRect(S.x, S.y, S.w, S.h);
     if (!cells.length) { ctx.restore(); return; }
 
-    // Smooth mouse: glide toward the pointer, fade in/out.
     mouse.sx += (mouse.x - mouse.sx) * 0.14;
     mouse.sy += (mouse.y - mouse.sy) * 0.14;
     mouse.presence += ((mouse.active ? 1 : 0) - mouse.presence) * 0.06;
 
     drawBackdrop(t, motion, dark);
 
-    // Camera: starts close on the eyes and pulls back during the reveal,
-    // then keeps a slow drift and gentle push-in.
     const face = settings.face || { x: 0.5, y: 0.35 };
     const eyeY = eyes.length ? eyes[0].cy / rows : face.y;
     const intro = easeOut(t / (REVEAL_SECONDS + 1.6));
@@ -562,18 +463,16 @@ window.PORTRAIT_SRC = "";   // filled in by my-portrait.js (your photo stays on 
     const zoom = (1 + (1 - intro) * 0.9 * motion) *
                  (1 + motion * 0.05 * smooth(REVEAL_SECONDS, REVEAL_SECONDS + 5, t) * (0.5 - 0.5 * Math.cos(t * 0.14)));
     const driftX = Math.sin(t * 0.21) * 8 * motion, driftY = Math.cos(t * 0.17) * 5 * motion;
-    const breathe = Math.sin(t * 1.25) * motion;  // ~12 breaths a minute
+    const breathe = Math.sin(t * 1.25) * motion;
     ctx.save();
     ctx.translate(fx + driftX, fy + driftY);
     ctx.scale(zoom, zoom);
     ctx.translate(-fx, -fy);
 
-    // Screen → portrait space (so the cursor lines up even while zoomed).
     const toWorld = (sx, sy) => [(sx - fx - driftX) / zoom + fx, (sy - fy - driftY) / zoom + fy];
     const [mx, my] = toWorld(mouse.sx, mouse.sy);
     const R = mouseRadius / zoom, pres = mouse.presence;
 
-    // Soft spotlight under the cursor.
     if (pres > 0.01) {
       const spot = ctx.createRadialGradient(mx, my, 0, mx, my, R * 1.3);
       spot.addColorStop(0, dark ? `rgba(255,255,255,${0.12 * pres})` : `rgba(255,255,255,${0.5 * pres})`);
@@ -582,7 +481,6 @@ window.PORTRAIT_SRC = "";   // filled in by my-portrait.js (your photo stays on 
       ctx.fillRect(mx - R * 1.3, my - R * 1.3, R * 2.6, R * 2.6);
     }
 
-    // Eyes follow the cursor (or wander when idle).
     const eyeMidX = offsetX + (eyes.length ? eyes.reduce((s, e) => s + e.cx, 0) / eyes.length : 0) * cellW;
     const eyeMidY = offsetY + (eyes.length ? eyes[0].cy : 0) * cellH;
     const wanderX = Math.sin(t * 0.4) * 0.4, wanderY = Math.sin(t * 0.3) * 0.2;
@@ -602,10 +500,9 @@ window.PORTRAIT_SRC = "";   // filled in by my-portrait.js (your photo stays on 
     ctx.font = `bold ${cellH * 1.1}px ${FONT}`;
     ctx.textBaseline = "top";
     let lastStyle = "";
-    const glowing = [];   // characters to re-draw with a light overlay
+    const glowing = [];
 
     for (const cell of cells) {
-      // Reveal: characters scramble, then settle into place.
       const p = (t - cell.delay) / 0.7;
       if (p <= 0) continue;
       let ch = cell.ch, color = cell.color, alpha = cell.fade;
@@ -618,60 +515,49 @@ window.PORTRAIT_SRC = "";   // filled in by my-portrait.js (your photo stays on 
       let y = offsetY + cell.r * cellH;
       let glow = 0;
 
-      // Shoulders rise and fall a little with each breath.
-      // Breathing moves the whole lower body: the chest rises, widens slightly and settles,
-      // and the shoulders sway a touch from side to side.
       const lower = smooth(0.45, 1, cell.body);
       y -= breathe * 3.2 * lower;
       x += (x - chestX) * 0.006 * breathe * lower + Math.sin(t * 0.55) * 1.6 * lower * motion;
 
-      // Hair sways like it is caught in a soft breeze.
-      // Hair: gusts push the strands that catch the wind in the wind's direction,
-      // then they settle back. The push grows toward the tips.
       if (cell.hair) {
         const w = cell.hair * motion * cell.sAmp;
         const sp = cell.sSpeed, ph = cell.sPhase;
-        const gust = Math.pow(0.5 + 0.5 * Math.sin(t * sp + ph - cell.r * 0.09), 2);   // 0..1
+        const gust = Math.pow(0.5 + 0.5 * Math.sin(t * sp + ph - cell.r * 0.09), 2);
         const flutter = Math.sin(t * sp * 3.1 + cell.r * 0.35 + ph * 2) * 0.25;
         x += (wind.x * gust * 2.4 + flutter) * w * cellW;
         y += (wind.y * gust * 2.4) * w * cellH * 0.6;
       }
 
-      // Fingers: a dark gap between them, a brighter core, and a glint that runs
-      // from knuckle to fingertip, one finger after another.
       if (cell.finger !== undefined && p >= 1) {
         if (cell.crease) { ch = ":"; alpha *= 0.5; }
         else {
           if (cell.core) ch = "@";
-          const wave = (t * 0.7 - cell.finger * 0.18) % 2.5;         // each finger a little later
-          const glint = 1 - Math.abs(wave * 1.6 - cell.along) * 4;      // bright spot sliding along
+          const wave = (t * 0.7 - cell.finger * 0.18) % 2.5;
+          const glint = 1 - Math.abs(wave * 1.6 - cell.along) * 4;
           glow = Math.max(glow, cell.core ? 0.25 : 0.1, glint > 0 ? glint * 0.9 : 0);
         }
       }
 
-      // Eyes: move pupils toward the gaze, close the lids when blinking.
       if (cell.eye && p >= 1) {
         const src = grid[cell.r - Math.round(gaze.y)]?.[cell.c - Math.round(gaze.x * 2)];
         if (src && src.eye && Math.abs(cell.eye.u) < 0.85) { ch = src.ch; color = src.color; }
-        const lidLine = -1 + 2.2 * blink;   // lid moves from top (-1) to bottom
+        const lidLine = -1 + 2.2 * blink;
         if (cell.eye.v < lidLine - 0.35) { ch = cell.eye.lid.ch; color = cell.eye.lid.color; }
         else if (cell.eye.v < lidLine + 0.35 && blink > 0.05) { ch = "-"; color = dark ? "#2a2a2a" : "#111"; }
       }
 
-      // Cursor: soft water-like ripples that keep rolling outward from the pointer.
       if (pres > 0.01) {
         const dx = x - mx, dy = y - my, d2 = dx * dx + dy * dy;
         if (d2 < R * R) {
           const d = Math.sqrt(d2) || 1;
-          const f = Math.pow(1 - d2 / (R * R), 2) * pres;        // fades out toward the edge
-          const wave = Math.sin(d * 0.09 - t * 6);               // rings moving outward
-          const push = wave * f * 4.5 * motion;                  // small, subtle movement
+          const f = Math.pow(1 - d2 / (R * R), 2) * pres;
+          const wave = Math.sin(d * 0.09 - t * 6);
+          const push = wave * f * 4.5 * motion;
           x += (dx / d) * push; y += (dy / d) * push;
-          glow = Math.max(0, wave) * f * 0.6;                   // crests catch the light
+          glow = Math.max(0, wave) * f * 0.6;
         }
       }
 
-      // Click ripples: an expanding ring that lifts and lights the characters.
       for (const rp of rippleWorld) {
         const radius = rp.age * 420;
         const rdx = x - rp.x, rdy = y - rp.y, rd = Math.hypot(rdx, rdy);
@@ -683,7 +569,6 @@ window.PORTRAIT_SRC = "";   // filled in by my-portrait.js (your photo stays on 
         }
       }
 
-      // Shimmer: a few random characters twinkle each moment.
       if (p >= 1 && hash(cell.c, cell.r, Math.floor(t * 4)) > 0.996) glow = Math.max(glow, 0.6);
 
       if (ch === " ") continue;
@@ -694,7 +579,6 @@ window.PORTRAIT_SRC = "";   // filled in by my-portrait.js (your photo stays on 
       if (glow > 0.03) glowing.push(ch, x, y, glow * cell.fade);
     }
 
-    // Light overlay for glowing characters: fades smoothly with the glow amount.
     ctx.fillStyle = dark ? "#ffffff" : "#000000";
     for (let i = 0; i < glowing.length; i += 4) {
       ctx.globalAlpha = Math.min(1, glowing[i + 3] * 0.8);
@@ -702,7 +586,7 @@ window.PORTRAIT_SRC = "";   // filled in by my-portrait.js (your photo stays on 
     }
     ctx.globalAlpha = 1;
 
-    if (debug) {   // press D to check eye/face positions against the photo
+    if (debug) {
       ctx.globalAlpha = 0.4;
       ctx.drawImage(image, offsetX, offsetY, cols * cellW, rows * cellH);
       ctx.globalAlpha = 1;
@@ -726,12 +610,10 @@ window.PORTRAIT_SRC = "";   // filled in by my-portrait.js (your photo stays on 
     }
     ctx.restore();
 
-    if (dark) drawBloom(W, H);
     drawLens(t, dark);
     ctx.restore();
   }
 
-  // Faint drifting ASCII "fog" behind the portrait, brighter inside a beam of light.
   function drawBackdrop(t, motion, dark) {
     const S = stage;
     ctx.font = `${bg.h * 0.95}px ${FONT}`;
@@ -742,11 +624,9 @@ window.PORTRAIT_SRC = "";   // filled in by my-portrait.js (your photo stays on 
     for (let r = 0; r < bg.rows; r++) {
       for (let c = 0; c < bg.cols; c++) {
         if (bg.skip[r * bg.cols + c]) continue;
-        // Layered waves = cheap smooth noise.
         const n = Math.sin(c * 0.09 + tm * 0.35) + Math.sin(r * 0.15 - tm * 0.25 + c * 0.03) +
                   Math.sin((c + r) * 0.05 + tm * 0.2);
-        const v = (n + 3) / 6;                                   // 0..1
-        // Diagonal beam from the top-left corner.
+        const v = (n + 3) / 6;
         const u = c / bg.cols, w = r / bg.rows;
         const beam = Math.exp(-Math.pow((u - 0.15 - w * 0.55) * 4.2, 2)) * (1 - w * 0.5);
         const level = v * (0.35 + beam * 0.9);
@@ -757,7 +637,6 @@ window.PORTRAIT_SRC = "";   // filled in by my-portrait.js (your photo stays on 
     }
     ctx.globalAlpha = 1;
 
-    // Floating dust motes.
     ctx.fillStyle = dark ? "rgba(255,255,255,0.35)" : "rgba(0,0,0,0.2)";
     for (const d of dust) {
       const x = S.x + ((d.x + t * 0.004 * d.s) % 1) * S.w;
@@ -766,23 +645,8 @@ window.PORTRAIT_SRC = "";   // filled in by my-portrait.js (your photo stays on 
     }
   }
 
-  // Glow: a blurred copy of the frame added on top, so the white characters bloom
-  // like a bright screen. Done at low resolution so it stays fast.
   const bloom = document.createElement("canvas");
   const bctx = bloom.getContext("2d");
-  function drawBloom(W, H) {
-    const bw = Math.ceil(W / 3), bh = Math.ceil(H / 3);
-    if (bloom.width !== bw || bloom.height !== bh) { bloom.width = bw; bloom.height = bh; }
-    bctx.drawImage(canvas, 0, 0, bloom.width, bloom.height);
-    ctx.save();
-    ctx.globalCompositeOperation = "lighter";
-    ctx.globalAlpha = 0.15;
-    ctx.filter = "blur(5px)";
-    ctx.drawImage(bloom, 0, 0, W, H);
-    ctx.restore();
-  }
-
-  // Finishing touches over the whole frame: vignette, film grain, fade from black.
   function drawLens(t, dark) {
     const S = stage, cx = S.x + S.w / 2, cy = S.y + S.h / 2;
     const vig = ctx.createRadialGradient(cx, cy, Math.min(S.w, S.h) * 0.45, cx, cy, Math.hypot(S.w, S.h) * 0.6);
@@ -791,21 +655,10 @@ window.PORTRAIT_SRC = "";   // filled in by my-portrait.js (your photo stays on 
     ctx.fillStyle = vig;
     ctx.fillRect(S.x, S.y, S.w, S.h);
 
-    if (grain) {
-      ctx.save();
-      ctx.globalAlpha = 0.015;
-      ctx.globalCompositeOperation = "overlay";
-      ctx.translate(Math.random() * 160, Math.random() * 160);
-      ctx.fillStyle = grain;
-      ctx.fillRect(S.x - 160, S.y - 160, S.w + 160, S.h + 160);
-      ctx.restore();
-    }
-
     const fadeIn = 1 - smooth(0, 1.2, t);
     if (fadeIn > 0) { ctx.fillStyle = `rgba(0,0,0,${fadeIn})`; ctx.fillRect(S.x, S.y, S.w, S.h); }
   }
 
-  // ---------- Loading photos ----------
   function load(src, newSettings) {
     const img = new Image();
     img.onload = () => {
@@ -817,8 +670,6 @@ window.PORTRAIT_SRC = "";   // filled in by my-portrait.js (your photo stays on 
     img.src = src;
   }
 
-  // ---------- Choosing a photo in the browser ----------
-  // Nothing is uploaded anywhere: the photo is read and drawn right here on your computer.
   const welcome = document.getElementById("welcome");
   const toast = document.getElementById("toast");
   const showToast = (html) => { toast.innerHTML = html; toast.hidden = !html; };
@@ -827,7 +678,6 @@ window.PORTRAIT_SRC = "";   // filled in by my-portrait.js (your photo stays on 
     if (!file || !file.type.startsWith("image/")) return;
     const reader = new FileReader();
     reader.onload = () => {
-      // A new photo: keep the wind/clothing defaults, but eyes and hand are unknown until set up.
       const base = window.PORTRAIT_SETTINGS || {};
       load(reader.result, { face: base.face || { x: 0.5, y: 0.42, w: 0.18, h: 0.28 }, wind: base.wind });
       if (welcome) welcome.hidden = true;
@@ -841,7 +691,6 @@ window.PORTRAIT_SRC = "";   // filled in by my-portrait.js (your photo stays on 
   const picker = document.getElementById("picker");
   if (picker) picker.addEventListener("change", () => loadFile(picker.files[0]));
 
-  // ---------- Set-up mode (press C): click left eye, right eye, chin ----------
   let calib = null;
   const CALIB_STEPS = ["the centre of the eye on the <b>left</b> of the screen",
                        "the centre of the eye on the <b>right</b> of the screen",
@@ -849,11 +698,10 @@ window.PORTRAIT_SRC = "";   // filled in by my-portrait.js (your photo stays on 
   function startCalib() {
     if (!image) return;
     calib = { pts: [] };
-    startTime = performance.now() - 60000;   // skip the intro so the camera stands still
+    startTime = performance.now() - 60000;
     showToast(`Set-up 1/3: click ${CALIB_STEPS[0]}. <i>(Esc to cancel)</i>`);
   }
   function calibClick(x, y) {
-    // The camera is still during set-up, so screen → photo is a simple mapping.
     calib.pts.push([(x - offsetX) / (cols * cellW), (y - offsetY) / (rows * cellH)]);
     const n = calib.pts.length;
     if (n < 3) { showToast(`Set-up ${n + 1}/3: click ${CALIB_STEPS[n]}.`); return; }
@@ -875,9 +723,8 @@ window.PORTRAIT_SRC = "";   // filled in by my-portrait.js (your photo stays on 
     calib = { done: true };
   }
 
-  // ---------- Interaction ----------
   const setMouse = (x, y) => {
-    if (!mouse.active && mouse.presence < 0.05) { mouse.sx = x; mouse.sy = y; }  // no swoop in from far away
+    if (!mouse.active && mouse.presence < 0.05) { mouse.sx = x; mouse.sy = y; }
     mouse.x = x; mouse.y = y; mouse.active = true;
   };
   window.addEventListener("pointermove", (e) => setMouse(e.clientX, e.clientY));
@@ -893,7 +740,7 @@ window.PORTRAIT_SRC = "";   // filled in by my-portrait.js (your photo stays on 
   window.addEventListener("keydown", (e) => {
     const k = e.key.toLowerCase();
     if (k === "t") { theme = theme === "dark" ? "paper" : "dark"; try { localStorage.setItem("ascii-theme", theme); } catch (e) {} applyTheme(); }
-    if (k === "s") {   // save the current frame
+    if (k === "s") {
       const dpr = canvas.width / window.innerWidth;
       const out = document.createElement("canvas");
       out.width = Math.round(stage.w * dpr); out.height = Math.round(stage.h * dpr);
@@ -909,189 +756,12 @@ window.PORTRAIT_SRC = "";   // filled in by my-portrait.js (your photo stays on 
   let resizeTimer;
   window.addEventListener("resize", () => { clearTimeout(resizeTimer); resizeTimer = setTimeout(build, 150); });
 
-  build();   // size the canvas right away, even before a photo is chosen
+  build();
   if (window.PORTRAIT_SRC) load(window.PORTRAIT_SRC);
-  else if (welcome) welcome.hidden = false;   // no photo yet: show the "choose a photo" screen
+  else if (welcome) welcome.hidden = false;
   requestAnimationFrame(frame);
 })();
 </script>
 
-  <script type="text/plain" data-file="README.md">
-# ✨ Animated ASCII Portrait
-
-Turn any photo into a **living portrait made of glowing ASCII characters**: it breathes,
-blinks, follows your cursor with its eyes, and its hair blows in the wind, strand by strand.
-
-Plain HTML + CSS + JavaScript on a `<canvas>`. No libraries, no build step, no install, no
-server, and **your photo never leaves your computer**.
-
-Follow [@aiwithaarzoo](https://www.instagram.com/aiwithaarzoo/) on Instagram for more AI builds like this.
-
----
-
-## 1. Try it in 30 seconds
-
-1. Download this repo (**Code → Download ZIP**, then unzip) or `git clone` it.
-2. Double-click **`index.html`** to open it in Chrome, Edge, Firefox or Safari.
-3. Click **Choose a photo** (or drop a photo onto the page).
-4. Press **`C`**, then click **the eye on the left of the screen**, **the eye on the right**, and
-   **the bottom of the chin**. Blinking and eye-tracking switch on.
-
-That's the whole portrait, live in your browser. Read on to make it permanent and fine-tune it.
-
-## 2. Make it permanent (so it opens straight to your portrait)
-
-Browsers can't read the pixels of a local image file on their own, so a tiny script bakes
-your photo into a file the page can load. It needs [Node.js](https://nodejs.org) (no packages).
-
-1. Copy your photo into this folder, e.g. `my-photo.jpg`.
-2. In a terminal, in this folder, run:
-   ```bash
-   node tools/embed-photo.js my-photo.jpg
-   ```
-   This creates **`my-portrait.js`** (your photo + settings).
-3. Open `index.html`, press **`C`** and click your eyes and chin. The page shows a block of
-   `eyes: … face: …` settings (it's also copied to your clipboard).
-4. Open `my-portrait.js` in any text editor and replace the `eyes` and `face` lines at the top
-   with that block. Save and reload the page.
-
-> 🔒 `my-portrait.js` and photo files are listed in `.gitignore`, so they are **never committed**.
-> Your photo stays private even if you push this repo to GitHub.
-
-## 3. Fine-tune it (optional)
-
-All settings live at the top of `my-portrait.js` (or `portrait.js`). Positions are fractions of
-the photo: `x` 0 = left edge → 1 = right edge, `y` 0 = top → 1 = bottom.
-Press **`D`** to see every setting drawn as green shapes over your photo.
-
-| Setting | What it does | Example |
-|---|---|---|
-| `eyes` | Eye centres and sizes, for blinking and gaze | set by pressing `C` |
-| `face` | Face oval; dark areas outside it are treated as hair | set by pressing `C` |
-| `wind` | Direction the hair blows: `x: 1` right, `x: -1` left, `y: -0.2` slightly up | `{ x: 1, y: -0.2 }` |
-| `body` | Dark clothing areas, so they breathe instead of blowing like hair | `[[[0.05,0.88],[0.2,0.87],[0.25,1],[0.05,1]]]` |
-| `hand` | Outline of a visible hand (polygon) | `[[0.23,0.55],[0.28,0.45],…]` |
-| `fingers` | Each finger as a line from knuckle to fingertip | `[[[0.23,0.55],[0.26,0.49],[0.29,0.46]], …]` |
-
-To find coordinates for `body`, `hand` and `fingers`: open your photo in any image viewer that
-shows the cursor position, and divide by the photo's width/height. Or guess, press `D`, adjust.
-Leave them as `[]` if you don't need them.
-
-In `animated-ascii.js` you can also change:
-
-| Constant | Default | Effect |
-|---|---|---|
-| `CHAR_SIZE` | `9.5` | Character height in px. Lower = more detail, higher = chunkier |
-| `RAMP` | `" .:-~=+*?!7%8@0"` | Characters from lightest to densest |
-| `REVEAL_SECONDS` | `3.4` | Length of the opening reveal |
-
-## Tips for the best result
-
-- **Background:** a plain white/light backdrop or a cut-out PNG with transparency works best.
-  The background is removed automatically, and loose flyaway hairs over it are kept as faint strokes.
-- **Lighting:** an evenly lit face with a clear contrast against the hair.
-- **Framing:** head and shoulders, face roughly in the upper middle. Landscape or portrait both work.
-- **Size:** around 700–1200 px wide is plenty; bigger photos just make `my-portrait.js` larger.
-
-## Controls
-
-| Do this | What happens |
-|---|---|
-| Move the mouse | Gentle ripples and a soft spotlight follow the cursor; the eyes follow you |
-| Click / tap | A ripple spreads through the portrait |
-| `C` | Set-up: click eyes and chin |
-| `D` | Show the photo and all settings as green shapes |
-| `T` | Switch between dark (colour on black) and paper (colour ink on white) |
-| `S` | Save the current frame as a PNG |
-| `R` | Replay the reveal |
-| Drop a photo | Load a different photo instantly |
-
-## What's alive
-
-- **Cinematic, borderless scene**: fills the window, fades in from black, starts close on the
-  eyes and pulls back; the portrait's edges feather into a drifting ASCII backdrop with a beam
-  of light, vignette, film grain and a soft glow
-- **Decoding reveal**: characters scramble, then settle, from the face outwards
-- **Breathing**: the lower body rises, widens slightly and sways
-- **Hair in the wind**: only some strands catch the wind (plus loose flyaways), pushed in the
-  `wind` direction and settling back, like real hair
-- **Flyaway hairs**: thin strands over the background drawn as faint `- / | \ ~` strokes
-- **Blinking** and **eyes that follow** your cursor
-- **Fingers**: each finger gets a bright core, a dark gap from its neighbour and a glint
-- **Shimmer**, dust, cursor ripples and click ripples; respects "reduce motion"
-
-## Share your portrait
-
-- **Privately:** zip the folder (including `my-portrait.js`) and send it. The receiver just
-  double-clicks `index.html`.
-- **As a public web page (GitHub Pages):** only if you're happy for your photo to be public,
-  delete the `my-portrait.js` line from `.gitignore`, commit it, push to GitHub, then go to
-  *Settings → Pages* and deploy from the main branch.
-
-## Files
-
-| File | What it is |
-|---|---|
-| `index.html` | The page |
-| `style.css` | Layout, welcome screen and messages |
-| `animated-ascii.js` | Everything else: photo → characters, animation, interaction (commented) |
-| `portrait.js` | Default settings, no photo (safe to commit) |
-| `my-portrait.js` | *Created by you*: your photo + settings (git-ignored) |
-| `tools/embed-photo.js` | Bakes a photo into `my-portrait.js` |
-
-## How it works
-
-1. The photo is drawn onto a tiny hidden canvas, one pixel per character.
-2. Each pixel's brightness (with a local-contrast boost) picks a bold character from
-   ` .:-~=+*?!7%8@0`: hair becomes light strokes, skin becomes solid `8 @ 0`. Each character
-   takes the photo's own colour, and a blurred copy on top makes it glow.
-3. The background (transparent, or white connected to the photo's edge) is removed, and the
-   characters near the edge fade out over ~60px so there's no visible border.
-4. Every frame, each character gets small offsets for breathing, hair, cursor and ripples; eye
-   characters are swapped to move the pupils and close the lids.
-
-## License
-
-[MIT](LICENSE): free to use, change and share.
-</script>
-
-  <script type="text/plain" data-file="tools/embed-photo.js">
-// Bakes your photo into my-portrait.js so index.html shows it when you double-click it
-// (browsers block reading pixels from local image files, but embedded photos are fine).
-//
-// Usage:  node tools/embed-photo.js my-photo.jpg
-// Needs Node.js, no packages. Settings come from portrait.js (or your existing my-portrait.js).
-// my-portrait.js is listed in .gitignore so your photo is never committed by accident.
-
-const fs = require("fs");
-const path = require("path");
-
-const file = process.argv[2];
-if (!file || !fs.existsSync(file)) {
-  console.error("Usage: node tools/embed-photo.js <photo.jpg|photo.png>");
-  process.exit(1);
-}
-const ext = path.extname(file).slice(1).toLowerCase().replace("jpg", "jpeg");
-const base64 = fs.readFileSync(file).toString("base64");
-
-const root = path.join(__dirname, "..");
-const out = path.join(root, "my-portrait.js");
-const readSettings = (f) => {
-  if (!fs.existsSync(f)) return null;
-  const m = fs.readFileSync(f, "utf8").match(/window\.PORTRAIT_SETTINGS = (\{[\s\S]*?\n\});/);
-  return m ? m[1] : null;
-};
-const settings = readSettings(out) || readSettings(path.join(root, "portrait.js")) || "{}";
-
-fs.writeFileSync(
-  out,
-  `// Your portrait: settings + embedded photo. Generated by tools/embed-photo.js.\n` +
-  `// Edit the settings freely; re-run the tool to change the photo (your settings are kept).\n` +
-  `// This file is in .gitignore. Remove it from there only if you WANT your photo public.\n` +
-  `window.PORTRAIT_SETTINGS = ${settings};\n\n` +
-  `window.PORTRAIT_SRC = "data:image/${ext};base64,${base64}";\n`
-);
-console.log(`Wrote my-portrait.js (${Math.round(fs.statSync(out).size / 1024)} KB)`);
-</script>
 </body>
 </html>
